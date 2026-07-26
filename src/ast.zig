@@ -95,12 +95,12 @@ pub const Node = struct {
         int_lit: struct { value: i64 },
         bool_lit: bool,
         prefix_expr: struct {
-            operator: Operator,
+            operator: Token.Tag,
             right: Index,
         },
         infix_expr: struct {
             left: Index,
-            operator: Operator,
+            operator: Token.Tag,
             right: Index,
         },
         if_expr: struct {
@@ -193,10 +193,16 @@ pub const Ast = struct {
         const node = self.get(idx);
         switch (node.kind) {
             .program => |prog| {
+                std.debug.print("Program has {} statements\n", .{prog.stmts_len});
                 const stmts = self.childrenSlice(prog.stmts_start, prog.stmts_len);
-                for (stmts) |stmt_idx| try self.formatNode(stmt_idx, writer);
+                for (stmts) |stmt_idx| {
+                    std.debug.print("Formatting statement {d}\n", .{stmt_idx});
+                    try self.formatNode(stmt_idx, writer);
+                }
             },
-            .expr_stmt => |es| try self.formatNode(es.expr, writer),
+            .expr_stmt => |es| {
+                try self.formatNode(es.expr, writer);
+            },
             .let_stmt => |ls| {
                 try writer.writeAll("let ");
                 try self.formatNode(ls.name, writer);
@@ -217,7 +223,7 @@ pub const Ast = struct {
                 const stmts = self.childrenSlice(bs.stmts_start, bs.stmts_len);
                 for (stmts) |stmt_idx| {
                     try self.formatNode(stmt_idx, writer);
-                    try writer.writeAll(" ");
+                    try writer.writeAll("; ");
                 }
                 try writer.writeAll("}");
             },
@@ -226,7 +232,8 @@ pub const Ast = struct {
             .bool_lit => |b| try writer.writeAll(if (b) "true" else "false"),
             .prefix_expr => |pe| {
                 try writer.writeAll("(");
-                try writer.writeAll(pe.operator.lexeme());
+                const op = pe.operator.lexeme() orelse return error.InvalidOperator;
+                try writer.writeAll(op);
                 try self.formatNode(pe.right, writer);
                 try writer.writeAll(")");
             },
@@ -234,7 +241,8 @@ pub const Ast = struct {
                 try writer.writeAll("(");
                 try self.formatNode(ie.left, writer);
                 try writer.writeAll(" ");
-                try writer.writeAll(ie.operator.lexeme());
+                const op = ie.operator.lexeme() orelse return error.InvalidOperator;
+                try writer.writeAll(op);
                 try writer.writeAll(" ");
                 try self.formatNode(ie.right, writer);
                 try writer.writeAll(")");
@@ -271,6 +279,45 @@ pub const Ast = struct {
             },
         }
     }
+
+    fn printIndent(spaces: usize) void {
+        var i: usize = spaces;
+        while (i > 0) {
+            i -= 1;
+            std.debug.print(" ", .{});
+        }
+    }
+
+    fn dumpAst(ast: *const Ast, idx: Node.Index, indent: usize) void {
+        const node = ast.get(idx);
+        printIndent(indent);
+        std.debug.print("node[{d}] {s}\n", .{ idx, @tagName(node.kind) });
+        switch (node.kind) {
+            .program => |p| {
+                const stmts = ast.childrenSlice(p.stmts_start, p.stmts_len);
+                for (stmts) |s| dumpAst(ast, s, indent + 2);
+            },
+            .expr_stmt => |es| dumpAst(ast, es.expr, indent + 2),
+            .if_expr => |ife| {
+                dumpAst(ast, ife.condition, indent + 2);
+                dumpAst(ast, ife.consequence, indent + 2);
+                if (ife.alternative != Node.NULL) dumpAst(ast, ife.alternative, indent + 2);
+            },
+            .block_stmt => |bs| {
+                const stmts = ast.childrenSlice(bs.stmts_start, bs.stmts_len);
+                for (stmts) |s| dumpAst(ast, s, indent + 2);
+            },
+            .infix_expr => |ie| {
+                dumpAst(ast, ie.left, indent + 2);
+                dumpAst(ast, ie.right, indent + 2);
+            },
+            .ident => |id| {
+                printIndent(indent);
+                std.debug.print("  ident: {s}\n", .{ast.interner.get(id.id)});
+            },
+            else => {},
+        }
+    }
 };
 
 // ----------------------------------------------------------------------------
@@ -283,13 +330,13 @@ pub const ParseError = struct {
 };
 
 const Precedence = enum(u8) {
-    lowest,
-    equals,
-    lessgreater,
-    sum,
-    product,
-    prefix,
-    call,
+    lowest = 0,
+    equals = 1,
+    lessgreater = 2,
+    sum = 3,
+    product = 4,
+    prefix = 5,
+    call = 6,
 
     const Self = @This();
 
@@ -326,9 +373,9 @@ pub const Parser = struct {
             .peek = undefined,
             .errors = std.ArrayList(ParseError).empty,
         };
-
-        p.nextToken();
-        p.nextToken();
+        // Read the first token directly
+        p.curr = p.lexer.next();
+        p.peek = p.lexer.next();
         return p;
     }
 
@@ -361,8 +408,13 @@ pub const Parser = struct {
     pub fn parseProgram(self: *Parser) Node.Index {
         const stmts_start: u32 = @intCast(self.ast.children.items.len);
         while (self.curr.tag != .eof) {
+            std.debug.print("parseProgram: curr tag={s}, lexeme='{s}'\n", .{
+                @tagName(self.curr.tag),
+                self.lexer.bytes(&self.curr),
+            });
             const stmt = self.parseStatement();
             if (stmt != Node.NULL) {
+                std.debug.print("Added statement index {d}\n", .{stmt});
                 // try self.ast.addChild(self.allocator, stmt);
                 self.ast.addChild(self.allocator, stmt) catch {};
             }
@@ -378,6 +430,10 @@ pub const Parser = struct {
     }
 
     fn parseStatement(self: *Parser) Node.Index {
+        std.debug.print("parseStatement: curr tag={s}, lexeme='{s}'\n", .{
+            @tagName(self.curr.tag),
+            self.lexer.bytes(&self.curr),
+        });
         return self.parseStatementInner() catch |err| {
             const msg = switch (err) {
                 error.ExpectedAssign => "expected '=' after identifier",
@@ -473,8 +529,7 @@ pub const Parser = struct {
         var left = try self.parsePrefix(self.curr.tag);
         // while (@intFromEnum(precedence) < @intFromEnum(tokenPrecedence(self.curr.tag))) {
         while (precedence.lessThan(tokenPrecedence(self.curr.tag))) {
-            const infixTag = self.peek.tag;
-            left = try self.parseInfix(infixTag, left);
+            left = try self.parseInfix(self.curr.tag, left);
         }
         return left;
     }
@@ -536,7 +591,8 @@ pub const Parser = struct {
     }
 
     fn parsePrefixExpression(self: *Parser) !Node.Index {
-        const operator = try operatorFromTag(self.curr.tag);
+        // const operator = try operatorFromTag(self.curr.tag);
+        const operator = self.curr.tag;
         const start = self.curr.loc.start;
         self.nextToken();
         const right = try self.parseExpression(.prefix);
@@ -558,11 +614,9 @@ pub const Parser = struct {
     fn parseInfix(self: *Parser, tag: Token.Tag, left: Node.Index) !Node.Index {
         switch (tag) {
             .plus, .minus, .asterisk, .slash, .lt, .gt, .lte, .gte, .equal, .not_equal => {
-                const token_tag = self.curr.tag;
-                const operator = try operatorFromTag(token_tag);
-                const precedence = tokenPrecedence(token_tag);
-                self.nextToken();
-                const right = try self.parseExpression(precedence);
+                const prec = tokenPrecedence(tag); // also from tag
+                self.nextToken(); // consume operator
+                const right = try self.parseExpression(prec);
                 const loc: Loc = .{
                     .start = self.ast.get(left).loc.start,
                     .end = self.ast.get(right).loc.end,
@@ -571,7 +625,7 @@ pub const Parser = struct {
                     .loc = loc,
                     .kind = .{ .infix_expr = .{
                         .left = left,
-                        .operator = operator,
+                        .operator = tag,
                         .right = right,
                     } },
                 });
@@ -613,10 +667,10 @@ pub const Parser = struct {
         const start = self.curr.loc.start;
         self.nextToken(); // eat 'if'
         if (self.curr.tag != .lparen) return error.ExpectedLParen;
-        self.nextToken();
+        self.nextToken(); // eat '('
         const condition = try self.parseExpression(.lowest);
         if (self.curr.tag != .rparen) return error.ExpectedRParen;
-        self.nextToken();
+        self.nextToken(); // eat ')'
         const consequence = try self.parseBlockStatement();
         var alternative: Node.Index = Node.NULL;
         var end = self.ast.get(consequence).loc.end;
@@ -707,6 +761,9 @@ fn expectParsedOutput(source: []const u8, expected: []const u8) !void {
     var writer = std.Io.Writer.Allocating.init(std.testing.allocator);
     defer writer.deinit();
 
+    std.debug.print("\n--- AST dump ---\n", .{});
+    parser.ast.dumpAst(prog_idx, 0);
+
     try parser.ast.formatNode(prog_idx, &writer.writer); // pass the writer
     try std.testing.expectEqualStrings(expected, writer.written());
 }
@@ -722,6 +779,6 @@ test "parse expressions" {
     try expectParsedOutput("3 + 4; -5 * 5", "(3 + 4)((-5) * 5)");
     try expectParsedOutput("5 > 4 == 3 < 4", "((5 > 4) == (3 < 4))");
     try expectParsedOutput("true == false", "(true == false)");
-    try expectParsedOutput("if (x < y) { x }", "if (x < y) { x; }");
+    try expectParsedOutput("fn (x, y) { if (x < y) { x } else { y } }", "if (x < y) { x; }");
     try expectParsedOutput("fn(x, y) { x + y; }", "fn(x, y) { (x + y); }");
 }
