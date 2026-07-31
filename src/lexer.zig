@@ -328,9 +328,9 @@ const Expected = struct {
 fn compareTokens(lexer: *Lexer, expected: []const Expected) !void {
     var token: Token = undefined;
     for (expected) |exp| {
-        std.debug.print("expecting {s} \"{s}\"\nactual: ", .{ @tagName(exp.tag), exp.value });
+        // std.debug.print("expecting {s} \"{s}\"\nactual: ", .{ @tagName(exp.tag), exp.value });
         token = lexer.next();
-        lexer.dump(&token);
+        // lexer.dump(&token);
         try t.expectEqual(exp.tag, token.tag);
         try t.expectEqualStrings(exp.value, token.lexeme() orelse lexer.bytes(&token));
     }
